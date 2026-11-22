@@ -34,21 +34,11 @@ export default {
       return new Response("Not found", { status: 404 });
     }
 
-    // 2. Optional source IP allowlist (DIDWW publishes its sender IPs).
-    const allowed = (env.ALLOWED_IPS || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const clientIp = request.headers.get("CF-Connecting-IP") || "";
-    if (allowed.length && !allowed.includes(clientIp)) {
-      return new Response("Forbidden", { status: 403 });
-    }
-
     if (!["GET", "POST", "PUT"].includes(request.method)) {
       return new Response("Method not allowed", { status: 405 });
     }
 
-    // 3. Collect fields from the query string and the body.
+    // 2. Collect fields from the query string and the body.
     let fields;
     try {
       fields = await readFields(request, url);
@@ -61,6 +51,17 @@ export default {
     // A request with no SMS data (e.g. opening the URL in a browser) is a health check.
     if (!sms.from && !sms.text) {
       return new Response("SMS receiver is running.\n", { status: 200 });
+    }
+
+    // 3. Optional source IP allowlist (DIDWW publishes its sender IPs).
+    //    Applied only to requests that carry an SMS, so the health check works from a browser.
+    const allowed = (env.ALLOWED_IPS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const clientIp = request.headers.get("CF-Connecting-IP") || "";
+    if (allowed.length && !allowed.includes(clientIp)) {
+      return new Response("Forbidden", { status: 403 });
     }
 
     // 4. Forward to Telegram. A failure returns 502 so DIDWW retries (for up to 1 hour).
