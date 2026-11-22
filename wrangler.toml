@@ -1,0 +1,21 @@
+name = "didww-sms-telegram"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+# Workers logs, visible under the Worker's "Logs" tab in the Cloudflare dashboard.
+[observability]
+enabled = true
+
+[vars]
+# DIDWW's published source IPs for SMS HTTP IN trunks. Set to "" to disable the check.
+ALLOWED_IPS = "46.19.209.214,185.238.173.74"
+
+# Secrets are NOT stored here. Set them in the dashboard (Settings > Variables and Secrets)
+# or with `npx wrangler secret put <NAME>`:
+#   WEBHOOK_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+
+# Optional: serve on your own domain instead of *.workers.dev.
+# Requires northwind-digital.com to use Cloudflare nameservers.
+# routes = [
+#   { pattern = "sms.northwind-digital.com", custom_domain = true }
+# ]

@@ -1,0 +1,14 @@
+{
+  "name": "didww-sms-telegram",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Forward inbound SMS from a DIDWW number to Telegram, using a Cloudflare Worker.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.20.0"
+  }
+}
