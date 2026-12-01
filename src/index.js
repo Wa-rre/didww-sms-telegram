@@ -46,6 +46,15 @@ export default {
       return new Response(`Bad request: ${err.message}`, { status: 400 });
     }
 
+    // Self-test: open https://<worker>/<WEBHOOK_TOKEN>?test=1 in a browser.
+    // Checks the deployed secrets against Telegram and sends a test message.
+    if (request.method === "GET" && url.searchParams.has("test")) {
+      return new Response(await selfTest(env), {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+
     const sms = toSms(fields);
 
     // A request with no SMS data (e.g. opening the URL in a browser) is a health check.
@@ -159,7 +168,8 @@ async function sendToTelegram(env, text) {
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
     throw new Error("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set");
   }
-  const api = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`;
+  // trim(): a space or line break pasted along with a secret breaks the Telegram call.
+  const api = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN.trim()}/sendMessage`;
 
   // Long SMS (up to 64 KB) are split into Telegram-sized chunks.
   for (let i = 0; i < text.length; i += TELEGRAM_LIMIT) {
@@ -167,7 +177,7 @@ async function sendToTelegram(env, text) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        chat_id: env.TELEGRAM_CHAT_ID,
+        chat_id: env.TELEGRAM_CHAT_ID.trim(),
         text: text.slice(i, i + TELEGRAM_LIMIT),
         disable_web_page_preview: true,
       }),
@@ -176,6 +186,49 @@ async function sendToTelegram(env, text) {
       throw new Error(`Telegram API ${res.status}: ${await res.text()}`);
     }
   }
+}
+
+/** Plain-text report of what works and what doesn't. Never prints secret values. */
+async function selfTest(env) {
+  const out = ["SMS receiver self-test", ""];
+  const tokenSet = Boolean(env.TELEGRAM_BOT_TOKEN);
+  const chatSet = Boolean(env.TELEGRAM_CHAT_ID);
+  out.push(`TELEGRAM_BOT_TOKEN set: ${tokenSet ? "yes" : "NO"}`);
+  out.push(`TELEGRAM_CHAT_ID set:   ${chatSet ? "yes" : "NO"}`);
+  out.push(`ALLOWED_IPS: ${env.ALLOWED_IPS ? env.ALLOWED_IPS : "(empty, no IP check)"}`);
+  out.push("");
+  if (!tokenSet || !chatSet) {
+    out.push("FIX: add the missing secret under Worker > Settings > Variables and Secrets, then redeploy.");
+    return out.join("\n");
+  }
+
+  const api = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN.trim()}`;
+
+  const me = await fetch(`${api}/getMe`).then((r) => r.json()).catch((e) => ({ ok: false, description: e.message }));
+  if (!me.ok) {
+    out.push(`Bot token: FAILED (${me.description})`);
+    out.push("FIX: get the current token from @BotFather (/mybots > your bot > API Token) and replace TELEGRAM_BOT_TOKEN.");
+    return out.join("\n");
+  }
+  out.push(`Bot token: OK (bot is @${me.result.username})`);
+
+  const sent = await fetch(`${api}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID.trim(), text: "✅ SMS receiver self-test: Telegram works." }),
+  }).then((r) => r.json()).catch((e) => ({ ok: false, description: e.message }));
+  if (!sent.ok) {
+    out.push(`Send to chat: FAILED (${sent.description})`);
+    out.push(
+      `FIX: open @${me.result.username} in Telegram and press Start / send "hi", then check TELEGRAM_CHAT_ID ` +
+        `(open https://api.telegram.org/bot<TOKEN>/getUpdates and copy "chat":{"id":...}).`
+    );
+    return out.join("\n");
+  }
+  out.push("Send to chat: OK, check Telegram for the test message.");
+  out.push("");
+  out.push("Telegram side works. If real SMS still don't arrive, check DIDWW > Inbound SMS logs for the status code DIDWW got.");
+  return out.join("\n");
 }
 
 /** Constant-time string comparison so the token can't be guessed by timing. */

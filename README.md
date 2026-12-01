@@ -94,6 +94,7 @@ Invoke-RestMethod -Method Post -Uri "https://didww-sms-telegram.<you>.workers.de
 (`SGVsbG8gV29ybGQh` is "Hello World!".) Put `ALLOWED_IPS` back afterwards.
 
 **If nothing arrives:**
+- Open `https://…workers.dev/<WEBHOOK_TOKEN>?test=1` in your browser. It checks the deployed bot token and chat id against Telegram, sends a test message and tells you what to fix.
 - DIDWW panel → **Inbound SMS logs** shows whether DIDWW delivered it and the status code it got back.
 - Cloudflare → your Worker → **Logs** shows Telegram errors (e.g. wrong chat id, or you never messaged the bot).
 - `403` means the request came from an IP that isn't DIDWW's. `404` means the token in the URL doesn't match.
