@@ -104,6 +104,7 @@ Invoke-RestMethod -Method Post -Uri "https://didww-sms-telegram.<you>.workers.de
 - Returns `200 OK` once the message is on Telegram. If Telegram fails, it returns `502`, and DIDWW retries for up to 1 hour.
 - A retry can occasionally produce a duplicate Telegram message. The `uuid` is the same on duplicates.
 - Only DIDWW's published sender IPs (`46.19.209.214`, `185.238.173.74`) are accepted, set in `wrangler.toml`.
+- Problems are reported to the same Telegram chat: an SMS blocked by the IP check (with the IP it came from), or a request whose fields it can't read (with the keys and body it got). Key names are matched case-insensitively.
 - Long messages are split into several Telegram messages (Telegram's limit is 4096 characters).
 
 ## Optional: use sms.northwind-digital.com

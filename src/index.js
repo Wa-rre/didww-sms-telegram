@@ -39,12 +39,11 @@ export default {
     }
 
     // 2. Collect fields from the query string and the body.
-    let fields;
-    try {
-      fields = await readFields(request, url);
-    } catch (err) {
-      return new Response(`Bad request: ${err.message}`, { status: 400 });
-    }
+    const { fields, raw, error } = await readFields(request, url);
+    const clientIp = request.headers.get("CF-Connecting-IP") || "";
+    const contentType = request.headers.get("Content-Type") || "(none)";
+    // Shows up in the Worker's Logs tab in the Cloudflare dashboard.
+    console.log(JSON.stringify({ method: request.method, ip: clientIp, contentType, keys: Object.keys(fields), error }));
 
     // Self-test: open https://<worker>/<WEBHOOK_TOKEN>?test=1 in a browser.
     // Checks the deployed secrets against Telegram and sends a test message.
@@ -55,11 +54,33 @@ export default {
       });
     }
 
+    // A plain browser visit (GET with nothing in it) is a health check.
+    if (request.method === "GET" && Object.keys(fields).length === 0) {
+      return new Response("SMS receiver is running.\n", { status: 200 });
+    }
+
     const sms = toSms(fields);
 
-    // A request with no SMS data (e.g. opening the URL in a browser) is a health check.
+    // Something reached the secret link but carried no SMS we can read: usually the
+    // key names or body type on the DIDWW trunk don't match. Say so in Telegram.
+    // Answers 200 because retrying the same request can't fix it.
     if (!sms.from && !sms.text) {
-      return new Response("SMS receiver is running.\n", { status: 200 });
+      await warn(
+        env,
+        [
+          "⚠️ SMS receiver: got a request but couldn't find the SMS in it.",
+          `Method: ${request.method}`,
+          `Content-Type: ${contentType}`,
+          `Keys received: ${Object.keys(fields).join(", ") || "(none)"}`,
+          error ? `Parse error: ${error}` : null,
+          `Body start: ${raw.slice(0, 300) || "(empty)"}`,
+          "",
+          "Expected keys on the DIDWW trunk: from, to, text_b64, time.",
+        ]
+          .filter((l) => l !== null)
+          .join("\n")
+      );
+      return new Response("No SMS fields found", { status: 200 });
     }
 
     // 3. Optional source IP allowlist (DIDWW publishes its sender IPs).
@@ -68,8 +89,13 @@ export default {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const clientIp = request.headers.get("CF-Connecting-IP") || "";
     if (allowed.length && !allowed.includes(clientIp)) {
+      // 403 makes DIDWW retry for up to an hour, so the SMS still arrives once the IP is allowed.
+      await warn(
+        env,
+        `⚠️ SMS receiver: blocked an SMS from ${prettyNumber(sms.from) || "unknown"} because it came from IP ${clientIp || "(unknown)"}, ` +
+          `which isn't in ALLOWED_IPS (${allowed.join(", ")}). If that's DIDWW, add the IP to ALLOWED_IPS.`
+      );
       return new Response("Forbidden", { status: 403 });
     }
 
@@ -85,43 +111,53 @@ export default {
   },
 };
 
-/** Merge query parameters and body fields into one plain object. */
+/**
+ * Merge query parameters and body fields into one plain object.
+ * Never throws: returns the raw body and any parse error so problems can be reported.
+ */
 async function readFields(request, url) {
   const fields = Object.fromEntries(url.searchParams);
-  if (request.method === "GET") return fields;
+  if (request.method === "GET") return { fields, raw: "", error: "" };
 
-  const type = (request.headers.get("Content-Type") || "").toLowerCase();
-  if (type.includes("application/json")) {
-    const body = await request.json();
-    if (body && typeof body === "object") Object.assign(fields, body);
-  } else if (
-    type.includes("application/x-www-form-urlencoded") ||
-    type.includes("multipart/form-data")
-  ) {
-    const form = await request.formData();
-    for (const [key, value] of form) {
-      if (typeof value === "string") fields[key] = value;
+  const header = request.headers.get("Content-Type") || "";
+  const type = header.toLowerCase();
+  let raw = "";
+  try {
+    raw = await request.text();
+    const trimmed = raw.trim();
+    if (!trimmed) return { fields, raw, error: "" };
+
+    if (type.includes("multipart/form-data")) {
+      const form = await new Response(raw, { headers: { "Content-Type": header } }).formData();
+      for (const [key, value] of form) {
+        if (typeof value === "string") fields[key] = value;
+      }
+    } else if (type.includes("application/json") || trimmed.startsWith("{")) {
+      const body = JSON.parse(trimmed);
+      if (body && typeof body === "object") Object.assign(fields, body);
+    } else if (trimmed.includes("=")) {
+      // URL-encoded form, or a RAW body that looks like one.
+      for (const [key, value] of new URLSearchParams(trimmed)) fields[key] = value;
     }
-  } else {
-    // RAW body: try JSON, then urlencoded; ignore if neither.
-    const raw = (await request.text()).trim();
-    if (raw.startsWith("{")) {
-      Object.assign(fields, JSON.parse(raw));
-    } else if (raw.includes("=")) {
-      Object.assign(fields, Object.fromEntries(new URLSearchParams(raw)));
-    }
+    return { fields, raw, error: "" };
+  } catch (err) {
+    return { fields, raw, error: err.message };
   }
-  return fields;
 }
 
-/** Pick the SMS fields out of whatever arrived. */
-function toSms(f) {
+/** Pick the SMS fields out of whatever arrived. Key names are matched case-insensitively. */
+function toSms(input) {
+  const f = {};
+  for (const [key, value] of Object.entries(input)) f[key.trim().toLowerCase()] = value;
   const str = (v) => (v === undefined || v === null ? "" : String(v).trim());
-  let text = "";
+  let text = str(f.text);
   if (str(f.text_b64)) {
-    text = decodeBase64Utf8(str(f.text_b64));
-  } else {
-    text = str(f.text);
+    try {
+      text = decodeBase64Utf8(str(f.text_b64));
+    } catch {
+      // Not valid Base64: keep the raw text if there is one, otherwise show what arrived.
+      text = text || `(couldn't decode text_b64: ${str(f.text_b64).slice(0, 500)})`;
+    }
   }
   return {
     from: str(f.from),
@@ -185,6 +221,15 @@ async function sendToTelegram(env, text) {
     if (!res.ok) {
       throw new Error(`Telegram API ${res.status}: ${await res.text()}`);
     }
+  }
+}
+
+/** Send a problem report to Telegram; never throws, so it can't hide the original error. */
+async function warn(env, text) {
+  try {
+    await sendToTelegram(env, text);
+  } catch (err) {
+    console.error("Warning not delivered:", err.message, "|", text);
   }
 }
 
